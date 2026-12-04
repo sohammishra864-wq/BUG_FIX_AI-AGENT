@@ -273,7 +273,6 @@ github-bug-agent/
 
 | Symptom | Likely cause / fix |
 |---------|--------------------|
-| `docker compose up` says no configuration file was found | The compose filename starts with a space. Rename it to `docker-compose.yml` |
 | The agent replies with a `CONFIG_ERROR` | `GITHUB_TOKEN` isn't reaching the MCP server. Check that `.env` sits next to the compose file |
 | `NOT_FOUND` on a repo you know exists | The repo is private and the token can't access it, or the name isn't in `owner/repo` form |
 | `PERMISSION_DENIED` when posting a comment | The token has no `repo` scope, or a fine-grained token is missing Issues: write |
@@ -289,7 +288,6 @@ connection open and send an `endpoint` event.
 
 ## Known issues and limitations
 
-- **Filenames start with a space.** In the repo they are `" cloudbuild.yaml"` and `" docker-compose.yml"`, so `docker compose up` and `--config cloudbuild.yaml` won't find them. Rename them by removing the leading space.
 - **`$SHORT_SHA` is empty in manual builds.** Cloud Build only fills it in for builds started by a trigger, so a manual `gcloud builds submit` produces an invalid image tag. Run the build from a trigger, or replace `$SHORT_SHA` with a fixed tag.
 - **The MCP auth token expires.** The ID token is fetched once when the agent starts, and Google ID tokens last about 1 hour. An instance that runs longer than that will start getting 401 errors from the MCP server until it restarts.
 - **Anyone can use the public agent.** The agent URL needs no login, and every request uses *your* GitHub token. Anyone with the link can read repos your token can see and post comments as you. Put authentication in front of it, or deploy it with `--no-allow-unauthenticated`.
