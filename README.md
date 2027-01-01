@@ -1,5 +1,7 @@
 # Open Source Issue Agent
 
+**Website:** https://bugfixai-agent-site.vercel.app
+
 Tools for the people who keep open source running. It reads the issue tracker and the code, so a
 maintainer starts each report from an analysis, and a new contributor starts from an
 understanding of the project.
@@ -617,15 +619,16 @@ command again. Each build is tagged with its build ID, so you can roll back with
 
 ## Website
 
-`site/` is the project's landing page: one HTML file, one stylesheet and a few icons. There is
-no build step and no framework, so any static host can serve it.
+The landing page is live at https://bugfixai-agent-site.vercel.app. Its source is `site/`: one
+HTML file, one stylesheet and a few icons. There is no build step and no framework, so any static
+host can serve it.
 
-To put it on Vercel:
+It is deployed on Vercel, which redeploys it on every push to `main`. To set up your own copy:
 
 1. In Vercel, choose **Add New → Project** and import this repository.
 2. Set **Root Directory** to `site`.
 3. Leave **Framework Preset** on "Other" and the build and output settings empty.
-4. Deploy. Vercel redeploys on every push to `main`.
+4. Deploy.
 
 To look at it locally, open `site/index.html` in a browser.
 
