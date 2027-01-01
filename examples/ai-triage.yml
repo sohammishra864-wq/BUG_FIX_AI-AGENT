@@ -1,0 +1,50 @@
+# Copy to .github/workflows/ai-triage.yml in your repository, add your model
+# API key as the repository secret GOOGLE_API_KEY, and create the labels
+# `ai-triage` and `ai-fix`.
+#
+# Putting `ai-triage` on an issue gets a triage report as one collapsed
+# comment; `ai-fix` gets a root-cause analysis with a handoff brief. Only
+# people who can label issues can start it.
+#
+# Two jobs on purpose: the job that runs the model can only read, and the job
+# that can write never runs a model.
+name: AI issue analysis
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  analyze:
+    if: github.event.label.name == 'ai-triage' || github.event.label.name == 'ai-fix'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+    outputs:
+      result: ${{ steps.agent.outputs.result }}
+    steps:
+      - id: agent
+        uses: sohammishra864-wq/BUG_FIX_AI-AGENT@main
+        with:
+          mode: ${{ github.event.label.name == 'ai-fix' && 'fix' || 'triage' }}
+          issue-number: ${{ github.event.issue.number }}
+          post: "false"
+
+  post:
+    needs: analyze
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Post the analysis
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ needs.analyze.outputs.result }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$BODY"

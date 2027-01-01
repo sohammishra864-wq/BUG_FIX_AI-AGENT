@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Source Issue Agent</title>
+  <meta name="description" content="Tools for open source maintainers and contributors: a weekly queue of what needs attention, AI triage and root-cause analysis on demand, and a mentor for new contributors. Nothing is posted without a person's approval.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;0,900;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="cover">
+  <div class="wrap">
+    <div class="brand-pill"><span>open source</span><em>issue agent</em></div>
+    <h1>Open Source Issue Agent<img src="assets/arrow-up-right-light.svg" alt="" width="165" height="165"></h1>
+    <p>It reads the issue tracker and the code, so a maintainer starts each report from an analysis, and a new contributor starts from an understanding of the project.</p>
+    <div class="cta">
+      <a class="button primary" href="#start">Get started</a>
+      <a class="button ghost" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT">View on GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section class="title-block">
+  <div class="wrap">
+    <div class="status">
+      <span class="pill green">Weekly queue: ready</span>
+      <span class="pill green">Triage and root cause: ready</span>
+      <span class="pill yellow">Accuracy: partly measured</span>
+      <span class="pill red">Not an automatic bug fixer</span>
+    </div>
+    <h2>Tools for the people who keep open source running</h2>
+    <div class="meta">
+      <span><img src="assets/user-avatar.svg" alt="" width="24" height="24">Licence <b>Apache 2.0</b></span>
+      <a href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#readme"><img src="assets/arrow-up-right.svg" alt="" width="24" height="24">Full documentation</a>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <p class="section-label">At a glance</p>
+    <div class="stats">
+      <div class="stat">
+        <div class="number">0</div>
+        <div class="label">API keys</div>
+        <div class="sub">for the weekly queue</div>
+        <div class="state"><span class="tick"><img src="assets/circle-check.svg" alt="" width="13.3333" height="13.3333"></span>Built from GitHub search</div>
+      </div>
+      <div class="stat">
+        <div class="number">3</div>
+        <div class="label">Agents</div>
+        <div class="sub">triage, root cause, mentor</div>
+        <div class="state"><span class="tick"><img src="assets/circle-check.svg" alt="" width="13.3333" height="13.3333"></span>One job each</div>
+      </div>
+      <div class="stat">
+        <div class="number">13</div>
+        <div class="label">GitHub tools</div>
+        <div class="sub">over MCP</div>
+        <div class="state"><span class="tick"><img src="assets/circle-check.svg" alt="" width="13.3333" height="13.3333"></span>Writes are off by default</div>
+      </div>
+      <div class="stat">
+        <div class="number">82</div>
+        <div class="label">Offline tests</div>
+        <div class="sub">no token, no model</div>
+        <div class="state"><span class="tick"><img src="assets/circle-check.svg" alt="" width="13.3333" height="13.3333"></span>Run on every push</div>
+      </div>
+      <div class="stat">
+        <div class="number">55%</div>
+        <div class="label">Duplicates found</div>
+        <div class="sub">top 8, on 40 known pairs</div>
+        <div class="state"><img src="assets/warning-filled.svg" alt="" width="16" height="16">Misses reworded reports</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0">
+  <div class="wrap cards">
+    <article class="card">
+      <div>
+        <h3>For maintainers</h3>
+        <p class="kicker">Your issue tracker</p>
+      </div>
+      <hr>
+      <div>
+        <h2>A weekly queue</h2>
+        <p>One issue, kept up to date, with the three things that matter most today, pull requests waiting for a first review, unanswered, unlabelled and stale issues, and who has claimed each starter issue. It uses no AI, so it costs nothing and cannot make things up.</p>
+      </div>
+      <hr>
+      <div>
+        <h2>Analysis on a label</h2>
+        <ol>
+          <li>Put <code>ai-triage</code> on an issue to get its type, likely duplicates, what is missing to reproduce it, and labels that fit.</li>
+          <li>Put <code>ai-fix</code> on an issue to get the cause with file and line, the proposed change, and a handoff brief.</li>
+          <li>Read the collapsed comment. It is marked as AI-generated, and nothing else is posted.</li>
+        </ol>
+      </div>
+      <hr>
+      <div>
+        <h2>Resources</h2>
+        <div class="chips">
+          <a class="chip" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#github-action"><img src="assets/github.png" alt="">GitHub Action</a>
+          <a class="chip" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT/tree/main/examples"><img src="assets/github.png" alt="">Example workflows</a>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div>
+        <h3>For contributors</h3>
+        <p class="kicker">First-timers, GSoC and LFX Mentorship applicants</p>
+      </div>
+      <hr>
+      <div>
+        <h2>A mentor that has read the code</h2>
+        <p>Mentors look for understanding, clear communication and follow-through. They do not count pull requests, and many projects reject AI-written contributions. So it teaches; it does not hand over a patch.</p>
+      </div>
+      <hr>
+      <div>
+        <h2>What it does</h2>
+        <ol>
+          <li>Reads the project's contribution rules and AI policy first, and quotes them.</li>
+          <li>Finds issues that are really free: unassigned, with no open pull request and no recent claim.</li>
+          <li>Explains the code an issue touches, and checks you understood it.</li>
+        </ol>
+        <p>&nbsp;</p>
+        <p>Note: it does not write your proposal, your comments or your patch.</p>
+      </div>
+      <hr>
+      <div>
+        <h2>Resources</h2>
+        <div class="chips">
+          <a class="chip" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT/tree/main/skill"><img src="assets/github.png" alt="">Skill pack</a>
+          <a class="chip" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT/blob/main/CONTRIBUTING.md"><img src="assets/github.png" alt="">Contributing</a>
+        </div>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0">
+  <div class="wrap">
+    <p class="section-label">Four ways to use it</p>
+    <div class="stickers">
+      <div class="sticker done">
+        <img src="assets/warning-square-green.svg" alt="" width="20" height="20">
+        <div class="text"><b>GitHub Action</b>The weekly queue, and triage or root cause as an issue comment. Nothing to host.</div>
+        <a class="action" href="#start">Set up</a>
+      </div>
+      <div class="sticker">
+        <img src="assets/chart-stacked.svg" alt="" width="20" height="20">
+        <div class="text"><b>Skills</b>Three SKILL.md workflows for Claude Code, Codex, Antigravity, Cursor or Gemini CLI. They need only the GitHub CLI and git.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#skills">Read</a>
+      </div>
+      <div class="sticker">
+        <img src="assets/chart-stacked.svg" alt="" width="20" height="20">
+        <div class="text"><b>MCP server</b>Thirteen GitHub tools for any MCP-capable agent: the queue, the duplicate finder, paged file reads and more.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#mcp-server-in-your-agent">Read</a>
+      </div>
+      <div class="sticker">
+        <img src="assets/chart-stacked.svg" alt="" width="20" height="20">
+        <div class="text"><b>Standalone agents</b>Three agents with a web chat, on your machine with Docker or on Cloud Run. Works with Gemini, OpenAI, Anthropic and other models.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#standalone-agents">Read</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="start" style="padding-top:0">
+  <div class="wrap cards">
+    <article class="card">
+      <div>
+        <h3>Start with the queue</h3>
+        <p class="kicker">No AI, no key, one file</p>
+      </div>
+      <hr>
+      <div>
+        <h2>Instructions</h2>
+        <p>Save this as <code>.github/workflows/maintainer-queue.yml</code> in your repository. It creates one issue called "Maintainer queue" and rewrites it every Monday.</p>
+        <div class="code">
+          <button type="button" data-copy>Copy</button>
+<pre><code>name: Maintainer queue
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: sohammishra864-wq/BUG_FIX_AI-AGENT@main
+        with:
+          mode: queue</code></pre>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div>
+        <h3>Add analysis on a label</h3>
+        <p class="kicker">Needs one model API key</p>
+      </div>
+      <hr>
+      <div>
+        <h2>Instructions</h2>
+        <ol>
+          <li>Copy <code>examples/ai-triage.yml</code> into <code>.github/workflows/</code>.</li>
+          <li>Add your model key as the repository secret <code>GOOGLE_API_KEY</code>. Gemini's free tier is enough for a small project.</li>
+          <li>Create the labels <code>ai-triage</code> and <code>ai-fix</code>.</li>
+        </ol>
+      </div>
+      <hr>
+      <div>
+        <h2>Or use the skills</h2>
+        <p>Copy the folders in <code>skill/</code> into your coding agent's skills folder, then ask in plain words:</p>
+        <div class="code">
+          <button type="button" data-copy>Copy</button>
+<pre><code>What needs my attention in owner/repo?
+Fix issue #42 in owner/repo
+Find me a good first issue in owner/repo</code></pre>
+        </div>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0">
+  <div class="wrap">
+    <p class="section-label">What holds even when a model is misled</p>
+    <div class="stickers">
+      <div class="sticker dark yellow">
+        <img src="assets/chart-stacked-yellow.svg" alt="" width="20" height="20">
+        <div class="text"><b>Writes need a person</b>Labels, comments and pull requests are off by default, and each one waits for your approval.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#safety">Details</a>
+      </div>
+      <div class="sticker dark grey">
+        <img src="assets/add-filled.svg" alt="" width="20" height="20">
+        <div class="text"><b>A repository boundary</b>The tools read only the repository they were given, whatever the issue text says.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#safety">Details</a>
+      </div>
+      <div class="sticker dark blue">
+        <img src="assets/warning-square-blue.svg" alt="" width="20" height="20">
+        <div class="text"><b>Posted comments are defused</b>Every image, outside link, @-mention and HTML tag is switched off before the Action posts a model's answer.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#safety">Details</a>
+      </div>
+      <div class="sticker dark red">
+        <img src="assets/warning-square-red.svg" alt="" width="20" height="20">
+        <div class="text"><b>Blocked</b>Pull requests on starter issues, changes to workflow files, and anything that closes, merges or assigns.</div>
+        <a class="action" href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT#limitations">Limits</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>Open Source Issue Agent</b> is free software under the Apache 2.0 licence. <a href="https://github.com/sohammishra864-wq/BUG_FIX_AI-AGENT">Source on GitHub</a>.</p>
+    <p>Layout adapted from the Design Documentation Template by thedesignsystem.guide.</p>
+  </div>
+</footer>
+
+<script>
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    button.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(button.nextElementSibling.innerText);
+      button.textContent = "Copied";
+      setTimeout(() => (button.textContent = "Copy"), 1500);
+    });
+  }
+</script>
+</body>
+</html>

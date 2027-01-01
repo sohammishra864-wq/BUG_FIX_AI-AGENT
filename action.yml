@@ -1,0 +1,160 @@
+name: Open Source Issue Agent
+description: >
+  For maintainers: a weekly queue of what needs attention (no AI, no API key),
+  and on-demand AI triage or root-cause analysis of an issue, posted as one
+  collapsed comment.
+branding:
+  icon: search
+  color: blue
+
+inputs:
+  mode:
+    description: >
+      'queue' (what needs attention, kept up to date in one issue; uses no AI),
+      'triage' (type, duplicates, missing details, labels) or
+      'fix' (root cause, proposed change and a handoff brief).
+    default: triage
+  issue-number:
+    description: Issue to analyze. Required for 'triage' and 'fix'.
+    default: ""
+  model:
+    description: >
+      For 'triage' and 'fix'. A Gemini model name, or a LiteLLM provider/model
+      name. Provide that provider's API key as a job-level env variable.
+    default: gemini-3.5-flash-lite
+  stale-days:
+    description: For 'queue'. Days without activity before an issue counts as stale.
+    default: "90"
+  post:
+    description: >
+      'true' posts the result (a comment, or the queue issue). 'false' only
+      returns it as the 'result' output and in the job summary, so that a
+      separate job with write permission can post it.
+    default: "true"
+  github-token:
+    description: Token used to read the repository and, when 'post' is true, to write the result.
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: The Markdown that was, or would be, posted.
+    value: ${{ steps.run.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.11"
+
+    - name: Install
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        pip install -q -r "$GITHUB_ACTION_PATH/github-bug-agent/mcp_server/requirements.txt"
+        if [ "$MODE" != "queue" ]; then
+          pip install -q -r "$GITHUB_ACTION_PATH/github-bug-agent/adk_agent/requirements.txt"
+        fi
+
+    # A local copy lets the agent search the code with git grep: no rate
+    # limit, and every file is searchable. The token is not kept in it.
+    - name: Check out the repository for code search
+      if: inputs.mode != 'queue'
+      uses: actions/checkout@v7
+      with:
+        path: .issue-agent-checkout
+        persist-credentials: false
+        token: ${{ inputs.github-token }}
+
+    - name: Run
+      id: run
+      shell: bash
+      env:
+        # Inputs reach the script as environment variables, never as script text.
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        MODEL: ${{ inputs.model }}
+        MODE: ${{ inputs.mode }}
+        ISSUE: ${{ inputs.issue-number }}
+        STALE_DAYS: ${{ inputs.stale-days }}
+        REPO: ${{ github.repository }}
+        MCP_SERVER_URL: http://127.0.0.1:8081/mcp
+        LOCAL_REPO_PATH: ${{ github.workspace }}/.issue-agent-checkout
+        LOCAL_REPO_NAME: ${{ github.repository }}
+        # Whatever the issue text talks the model into, the tools only read this repository.
+        ALLOWED_REPOS: ${{ github.repository }}
+        # The model only ever gets read tools. Posting is a fixed step below.
+        ALLOW_WRITES: "false"
+      run: |
+        SRC="$GITHUB_ACTION_PATH/github-bug-agent"
+        OUT="$RUNNER_TEMP/issue-agent-result.md"
+        [[ "$STALE_DAYS" =~ ^[0-9]+$ ]] || { echo "stale-days must be a number"; exit 1; }
+
+        case "$MODE" in
+          queue)
+            cd "$SRC/mcp_server"
+            python -c 'import os, main; print(main.queue_markdown(os.environ["REPO"], int(os.environ["STALE_DAYS"])), end="")' > "$OUT"
+            ;;
+          triage|fix)
+            [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "issue-number must be a number"; exit 1; }
+            # Read the labels first: if this fails the step stops, instead of skipping the check.
+            LABELS=$(gh issue view "$ISSUE" --repo "$REPO" --json labels --jq '.labels[].name')
+            if [ "$MODE" = "fix" ] && grep -qiE 'good[ _-]?first[ _-]?(issue|bug)|first[ _-]?timers?[ _-]?only' <<< "$LABELS"; then
+              # Projects keep starter issues for newcomers; do not hand out the answer.
+              echo "No fix was proposed: this is a starter issue, kept for new contributors. Use triage mode to check the report instead." > "$OUT"
+            else
+              PORT=8081 python "$SRC/mcp_server/main.py" &
+              for _ in $(seq 1 30); do
+                curl -fs http://127.0.0.1:8081/health > /dev/null && break
+                sleep 1
+              done
+              curl -fs http://127.0.0.1:8081/health > /dev/null || { echo "The MCP server did not start"; exit 1; }
+              if [ "$MODE" = "fix" ]; then
+                AGENT=github_bug_fixer
+                PROMPT="Analyze issue #$ISSUE in $REPO and propose a fix."
+              else
+                AGENT=issue_triage
+                PROMPT="Triage issue #$ISSUE in $REPO."
+              fi
+              PROMPT="$PROMPT This runs unattended for the repository's maintainers: do not ask questions and do not offer to post anything."
+              cd "$SRC/adk_agent"
+              python run_once.py --agent "$AGENT" "$PROMPT" > "$RUNNER_TEMP/issue-agent-answer.md"
+              python postprocess.py "$RUNNER_TEMP/issue-agent-answer.md" "$OUT" "$LOCAL_REPO_PATH" "$REPO"
+            fi
+            ;;
+          *)
+            echo "mode must be queue, triage or fix"; exit 1
+            ;;
+        esac
+
+        cat "$OUT" >> "$GITHUB_STEP_SUMMARY"
+        DELIMITER="ISSUE_AGENT_$(python -c 'import secrets; print(secrets.token_hex(8))')"
+        { echo "result<<$DELIMITER"; cat "$OUT"; echo; echo "$DELIMITER"; } >> "$GITHUB_OUTPUT"
+
+    - name: Post
+      if: inputs.post == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        MODE: ${{ inputs.mode }}
+        ISSUE: ${{ inputs.issue-number }}
+        REPO: ${{ github.repository }}
+      run: |
+        OUT="$RUNNER_TEMP/issue-agent-result.md"
+        if [ "$MODE" != "queue" ]; then
+          gh issue comment "$ISSUE" --repo "$REPO" --body-file "$OUT"
+          exit 0
+        fi
+        # One issue, updated in place, instead of a new notification each week.
+        # It is found by its label, which only maintainers can apply: anyone
+        # could open an issue with the same title.
+        gh label create maintainer-queue --repo "$REPO" --color ededed --force \
+          --description "The issue the maintainer queue workflow keeps up to date"
+        NUMBER=$(gh issue list --repo "$REPO" --state open --label maintainer-queue \
+          --json number --jq '.[0].number // empty')
+        if [ -n "$NUMBER" ]; then
+          gh issue edit "$NUMBER" --repo "$REPO" --body-file "$OUT"
+        else
+          gh issue create --repo "$REPO" --title "Maintainer queue" --label maintainer-queue --body-file "$OUT"
+        fi
