@@ -1,6 +1,8 @@
-google-adk>=0.4.0
-google-generativeai>=0.8.0
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-pydantic>=2.0.0
-mcp>=1.0.0
+google-adk==2.17.1
+# MCP client used by the agent's toolsets (an optional extra of google-adk)
+mcp==2.4.1
+# Only used when MODEL is a non-Gemini "provider/model" name (OpenAI, Anthropic, Ollama, ...)
+litellm==1.116.0
+# Only used when SESSION_SERVICE_URI points at Postgres (needed to run more than one instance)
+sqlalchemy[asyncio]==2.1.10
+asyncpg==0.32.0

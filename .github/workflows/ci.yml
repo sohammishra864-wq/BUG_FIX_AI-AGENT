@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: github-bug-agent/*/requirements.txt
+      - name: Install
+        run: >
+          pip install pytest
+          -r github-bug-agent/mcp_server/requirements.txt
+          -r github-bug-agent/adk_agent/requirements.txt
+      # Separate runs: both services have a module called main.
+      - name: MCP server tests
+        run: python -m pytest github-bug-agent/mcp_server
+      - name: Agent tests
+        run: python -m pytest github-bug-agent/adk_agent
+      - name: Eval scoring tests
+        run: python -m pytest github-bug-agent/eval
+      - name: Agents load
+        working-directory: github-bug-agent/adk_agent
+        run: |
+          python -c "
+          import importlib
+          for name in ('issue_triage', 'github_bug_fixer', 'contributor_guide'):
+              print(importlib.import_module(name + '.agent').root_agent.name)
+          "
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start both services
+        working-directory: github-bug-agent
+        env:
+          GITHUB_TOKEN: not-used-by-the-smoke-test
+        run: docker compose up -d --build --wait
+      - name: Smoke test
+        run: |
+          curl -fsS http://localhost:8081/health
+          curl -fsS http://localhost:8080/health
+          test "$(curl -fsS http://localhost:8080/list-apps)" = '["contributor_guide","github_bug_fixer","issue_triage"]'
+          # The non-root container must be able to write its session store.
+          curl -fsS -X POST http://localhost:8080/apps/issue_triage/users/ci/sessions \
+            -H 'Content-Type: application/json' -d '{}'
+          # /health does not import the agents, so load them explicitly.
+          docker exec github-bug-agent python -c "
+          import importlib
+          for name in ('issue_triage', 'github_bug_fixer', 'contributor_guide'):
+              importlib.import_module(name + '.agent').root_agent
+          "
+          # The MCP endpoint must list the read tools.
+          curl -fsS -X POST http://localhost:8081/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q maintainer_queue
+      - name: Container logs
+        if: failure()
+        working-directory: github-bug-agent
+        run: docker compose logs
+
+  # Runs the Action itself, in the mode that needs no model, on this repository.
+  action:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - id: queue
+        uses: ./
+        with:
+          mode: queue
+          post: "false"
+      - name: The queue was produced
+        env:
+          RESULT: ${{ steps.queue.outputs.result }}
+        run: |
+          echo "$RESULT" | grep -q "the three that matter most"

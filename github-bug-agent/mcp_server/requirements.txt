@@ -1,3 +1,2 @@
-mcp[cli]>=1.0.0
-PyGithub>=2.1.1
-uvicorn>=0.30.0
+mcp==2.4.1
+PyGithub==2.11.0

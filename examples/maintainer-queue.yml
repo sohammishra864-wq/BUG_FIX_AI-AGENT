@@ -1,0 +1,25 @@
+# Copy to .github/workflows/maintainer-queue.yml in your repository.
+#
+# Keeps one issue titled "Maintainer queue" up to date with what needs you:
+# the three most pressing items, pull requests waiting for a first review,
+# unanswered, unlabelled and stale issues, and who has claimed each starter
+# issue. It uses GitHub search only: no AI, no API key, no cost.
+name: Maintainer queue
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"   # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: sohammishra864-wq/BUG_FIX_AI-AGENT@main
+        with:
+          mode: queue

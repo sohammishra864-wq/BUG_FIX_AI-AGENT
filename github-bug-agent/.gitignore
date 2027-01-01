@@ -8,3 +8,8 @@ dist/
 build/
 .venv/
 venv/
+.adk/
+.pytest_cache/
+eval/data/
+eval/results*.json
+results.json
