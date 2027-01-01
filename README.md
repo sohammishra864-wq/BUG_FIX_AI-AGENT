@@ -1,6 +1,6 @@
 # Open Source Issue Agent
 
-**Website:** https://bugfixai-agent-site.vercel.app
+**Website:** https://bugfixai-agent-site.vercel.app · **Skill pack on Agensi (free):** https://www.agensi.io/skills/github-issue-triage-bug-fixer-first-contributionmentor
 
 Tools for the people who keep open source running. It reads the issue tracker and the code, so a
 maintainer starts each report from an analysis, and a new contributor starts from an
@@ -154,7 +154,10 @@ keys of their own.
 Unlike the hosted agents, a skill runs in your local clone, so `github-bug-fixer` can write a
 failing test and run the project's test suite before it proposes anything.
 
-**Install:** copy the folders inside `skill/` into your agent's skills folder. For Claude Code
+**Install from Agensi:** the pack is listed free at
+https://www.agensi.io/skills/github-issue-triage-bug-fixer-first-contributionmentor
+
+**Install by hand:** copy the folders inside `skill/` into your agent's skills folder. For Claude Code
 that is `.claude/skills/` in a project or `~/.claude/skills/` for every project. Other agents that
 read `SKILL.md` have their own folder; check their documentation.
 
