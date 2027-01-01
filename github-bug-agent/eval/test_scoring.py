@@ -129,8 +129,10 @@ def test_model_sections_with_a_fake_agent(monkeypatch):
     first, second, third = results["localization"]
     assert (first["recall"], first["precision"], first["named"]) == (0.5, 1.0, ["pkg/a.py"])
     assert second == {"issue_number": 2, "error": "ValueError: Missing key"}
+    # An empty answer is a failed model call, so it is an error and stays out of the means.
+    assert third == {"issue_number": 3, "error": "RuntimeError: the model returned no answer"}
     assert run_eval.summarize(results["localization"]) == {
-        "cases": 3, "errors": 1, "recall": 0.25, "precision": 0.5, "any_fix_file_named": 0.5}
+        "cases": 3, "errors": 2, "recall": 0.5, "precision": 1.0, "any_fix_file_named": 1}
     assert [row["issue_number"] for row in results["labels"]] == [1, 2]  # issue 3 has no labels
     assert run_eval.summarize(results["labels"]) == {"cases": 2, "errors": 1, "f1": pytest.approx(0.667)}
     assert run_eval.summarize([second])["first_error"] == "ValueError: Missing key"

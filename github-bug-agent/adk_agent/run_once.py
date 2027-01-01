@@ -18,6 +18,10 @@ from google.genai import types
 
 async def run(agent_name: str, prompt: str) -> str:
     agent = importlib.import_module(f"{agent_name}.agent").root_agent
+    # If the MCP server cannot be reached, ADK only logs it and lets the model
+    # answer with no tools: a confident analysis of code it never read.
+    if not sum([len(await toolset.get_tools()) for toolset in agent.tools]):
+        raise RuntimeError("The agent has no tools. Is the MCP server running at MCP_SERVER_URL?")
     runner = InMemoryRunner(agent=agent, app_name=agent_name)
     session = await runner.session_service.create_session(app_name=agent_name, user_id="cli")
     answer = ""
@@ -29,7 +33,8 @@ async def run(agent_name: str, prompt: str) -> str:
         run_config=RunConfig(max_llm_calls=int(os.getenv("MAX_LLM_CALLS", "60"))),
     ):
         if event.is_final_response() and event.content and event.content.parts:
-            answer = "".join(part.text or "" for part in event.content.parts)
+            # Reasoning models also send their thinking as parts; that is not the answer.
+            answer = "".join(part.text or "" for part in event.content.parts if not part.thought)
     await runner.close()
     return answer.strip()
 

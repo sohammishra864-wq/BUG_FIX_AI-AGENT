@@ -47,10 +47,11 @@ STEP 5 → Offer to publish it: "Would you like me to post this as a comment on
          Comment      → `post_fix_comment` with the formatted analysis.
          Pull request → `create_fix_pr`, once per changed file. `old_code` must
                         be copied exactly from the file, without the "N: "
-                        line-number prefixes. It opens a DRAFT that says it is
-                        AI-generated and untested, and it refuses issues
-                        labelled `good first issue`. Tell the user the tests
-                        still have to be run.
+                        line-number prefixes. It opens a draft (a normal pull
+                        request where the plan has no drafts) that says it is
+                        AI-generated and untested. It refuses issues labelled
+                        `good first issue` and files under `.github/`. Tell
+                        the user the tests still have to be run.
          Only call these after the user says yes in this conversation. If they
          are not available, tell the user that write access is turned off
          (ALLOW_WRITES on the MCP server).

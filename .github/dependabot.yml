@@ -17,7 +17,13 @@ updates:
       - /github-bug-agent/mcp_server
     schedule:
       interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

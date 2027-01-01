@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
-from github import UnknownObjectException
+import requests
+from github import GithubException, UnknownObjectException
 
 import main
 
@@ -27,9 +28,10 @@ def _ago(days):
 
 
 def _hit(number, title, body="", days=10, is_pr=False, association="CONTRIBUTOR", timeline=()):
-    return NS(number=number, title=title, body=body, state="open", html_url=f"u/{number}",
+    kind = "pull" if is_pr else "issues"
+    return NS(number=number, title=title, body=body, state="open", html_url=f"https://github.com/o/r/{kind}/{number}",
               user=NS(login="someone"), created_at=_ago(days), updated_at=_ago(days),
-              assignees=[], labels=[], pull_request=NS() if is_pr else None,
+              assignees=[], labels=[], comments=0,
               author_association=association, state_reason=None,
               get_timeline=lambda: [NS(raw_data=e) for e in timeline])
 
@@ -45,6 +47,7 @@ class FakeRepo:
         self.refs = set()
         self.issue_labels = []
         self.searches = {}
+        self.draft_error = ""
 
     def get_git_tree(self, ref, recursive=False):
         return NS(tree=[NS(path=path, type="blob", size=len(data)) for path, data in self.files.items()],
@@ -91,6 +94,8 @@ class FakeRepo:
         return []
 
     def create_pull(self, **kw):
+        if kw.get("draft") and self.draft_error:
+            raise GithubException(422, {"message": self.draft_error}, {})
         self.pr = kw
         return NS(number=7, html_url="pr-url")
 
@@ -106,8 +111,8 @@ def repo(monkeypatch):
 def _issue(number, is_pr=False):
     ts = NS(isoformat=lambda: "2027-01-01T00:00:00")
     return NS(number=number, title=f"t{number}", body="b", labels=[], state="open", comments=0,
-              created_at=ts, updated_at=ts, html_url="u", user=NS(login="a"),
-              pull_request=NS() if is_pr else None)
+              created_at=ts, updated_at=ts, user=NS(login="a"),
+              html_url=f"https://github.com/o/r/{'pull' if is_pr else 'issues'}/{number}")
 
 
 def test_missing_token_is_a_config_error(monkeypatch):
@@ -154,7 +159,7 @@ def test_fix_pr_replaces_one_snippet_and_keeps_crlf(repo):
 def test_fix_pr_refuses_ambiguous_edits(repo, old, code):
     repo.files["a.py"] = b"x = 1\nx = 1\n"
     assert json.loads(main.create_fix_pr("o/r", 1, "a.py", old, "y", "why"))["code"] == code
-    assert repo.updated is None
+    assert repo.updated is None and repo.refs == set()      # nothing is created for a change that cannot apply
 
 
 def test_fix_pr_is_a_draft_and_refuses_starter_issues(repo):
@@ -231,10 +236,118 @@ def test_queue_puts_urgent_and_first_timer_items_on_top(repo):
     assert queue["totals"]["unanswered"] == 2 and queue["starter_issues"][0]["available"] is False
 
     report = main.queue_markdown("o/r")
-    assert "1. #2 Crash on startup after upgrade" in report
-    assert "#11 Fix typo — 12 days, first-time contributor" in report
-    assert "#20 Add a flag — 1 claim(s), newest 1 days ago" in report
+    assert "1. #2 `Crash on startup after upgrade`" in report
+    assert "#11 `Fix typo` — 12 days, first-time contributor" in report
+    assert "#20 `Add a flag` — 1 claim(s), newest 1 days ago" in report
     assert "no AI involved" in report
+
+
+def test_queue_titles_cannot_mention_link_or_load_images(repo):
+    repo.searches = {"comments:0": [_hit(1, "crash @torvalds ![](https://evil.example/t.png) `x` [patch](https://evil.example)")]}
+    line = next(l for l in main.queue_markdown("o/r").splitlines() if l.startswith("- #1"))
+    assert line.startswith("- #1 `crash @torvalds ![](https://evil.example/t.png) 'x' [patch](https://evil.example)` — ")
+
+
+def test_tools_stay_inside_the_repository_they_were_given(repo):
+    repo.files["a.py"] = b"x = 1\n"
+    code = lambda reply: json.loads(reply).get("code")
+    # A '..' path would be resolved by the HTTP client into another repository's URL.
+    assert code(main.get_file_content("o/r", "../../../victim/private/contents/secret.txt")) == "INVALID_INPUT"
+    assert code(main.list_repo_files("o/r", path="../other")) == "INVALID_INPUT"
+    assert code(main.get_file_content("o/r", "a.py", ref="main/../../x")) == "INVALID_INPUT"
+    assert code(main.create_fix_pr("o/r", 1, "../x/a.py", "x", "y", "z")) == "INVALID_INPUT"
+    for bad in ("o/r org:victim", "o/r repo:victim/private", "victim", "o/r/extra", ""):
+        assert code(main.search_code(bad, "SECRET")) == "INVALID_INPUT"
+        assert code(main.search_issues(bad, "is:issue")) == "INVALID_INPUT"
+        assert code(main.get_issue_details(bad, 1)) == "INVALID_INPUT"
+        assert code(main.maintainer_queue(bad)) == "INVALID_INPUT"
+
+
+def test_searches_cannot_be_widened_to_other_repositories(repo, monkeypatch):
+    asked = []
+    other = NS(**{**vars(_hit(5, "leak")), "html_url": "https://github.com/victim/private/issues/5"})
+    def search_issues(query):
+        asked.append(query)
+        return Results([_hit(1, "mine"), other])
+    monkeypatch.setattr(main, "_github", lambda: NS(get_repo=lambda name: repo, search_issues=search_issues))
+
+    out = json.loads(main.search_issues("o/r", "is:issue crash repo:victim/private org:victim -user:x"))
+    assert asked == ["repo:o/r is:issue crash"]                     # scope qualifiers are dropped
+    assert [i["number"] for i in out["results"]] == [1]            # and foreign results are never returned
+
+
+def test_allow_list_limits_which_repositories_can_be_read(repo, monkeypatch):
+    monkeypatch.setattr(main, "ALLOWED_REPOS", frozenset({"o/r"}))
+    repo.files["a.py"] = b"x = 1\n"
+    assert json.loads(main.get_file_content("O/R", "a.py"))["total_lines"] == 1
+    assert json.loads(main.get_file_content("victim/private", "a.py"))["code"] == "REPO_NOT_ALLOWED"
+    assert json.loads(main.search_issues("victim/private", "is:issue"))["code"] == "REPO_NOT_ALLOWED"
+
+
+def test_network_trouble_is_not_reported_as_a_missing_token(repo):
+    def boom(error):
+        def get_issue(number):
+            raise error
+        return get_issue
+    repo.get_issue = boom(requests.exceptions.RetryError("too many 403 error responses"))
+    assert json.loads(main.get_issue_details("o/r", 1))["code"] == "RATE_LIMITED"
+    repo.get_issue = boom(requests.exceptions.ConnectionError("dns"))
+    assert json.loads(main.get_issue_details("o/r", 1))["code"] == "GITHUB_API_ERROR"
+    repo.get_issue = boom(GithubException(429, {"message": "slow down"}, {}))
+    assert json.loads(main.get_issue_details("o/r", 1))["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.parametrize("comment, is_claim", [
+    ("Can I work on this?", True), ("I'd like to take this up", True), ("I'll fix this.", True),
+    ("I am working on a fix", True), ("/assign", True), ("Please assign this to me", True),
+    ("I'd like to see this fixed", False), ("Would you like to work on this?", False),
+    ("Feel free to take it", False), ("This doesn't work on it either", False),
+    ("I'm no longer working on this", False), ("Same here on 2.1", False),
+])
+def test_only_first_person_offers_count_as_claims(comment, is_claim):
+    event = {"event": "commented", "body": comment, "user": {"login": "x"}, "created_at": _ago(1).isoformat()}
+    assert bool(main._claim_status(_hit(1, "t", timeline=[event]))["claims"]) is is_claim
+
+
+def test_patterns_recognise_the_usual_spellings():
+    for label in ("good first issue", "Good-First-Issue", "good_first_issue", "good first bug", "first-timers-only"):
+        assert main._STARTER_LABEL.search(label), label
+    assert not main._STARTER_LABEL.search("bug")
+    for line in ("No AI generated code", "ai-generated patches are closed", "Do not use Copilot", "LLM output", "artificial intelligence"):
+        assert main._AI_WORDS.search(line), line
+    for line in ("We maintain this library", "see the air-gapped docs", "said the maintainer"):
+        assert not main._AI_WORDS.search(line), line
+    for path in ("CONTRIBUTING.md", "CONTRIBUTING", ".github/AI_POLICY.md", ".github/PULL_REQUEST_TEMPLATE/bug.md", "docs/contributing.rst"):
+        assert main._RULE_FILES.search(path), path
+    for path in ("src/contributing_helpers.py", "README.md", "docs/ai.md"):
+        assert not main._RULE_FILES.search(path), path
+
+
+def test_fix_pr_refuses_workflow_files_and_leftover_branches(repo):
+    repo.files[".github/workflows/ci.yml"] = b"on: push\n"
+    out = json.loads(main.create_fix_pr("o/r", 1, ".github/workflows/ci.yml", "on: push", "on: pull_request_target", "z"))
+    assert out["code"] == "POLICY_BLOCKED" and repo.updated is None
+
+    repo.files["a.py"] = b"x = 1\n"
+    repo.refs = {"heads/bugfix/issue-1"}                     # a branch with no open pull request
+    assert json.loads(main.create_fix_pr("o/r", 1, "a.py", "x = 1", "x = 2", "z"))["code"] == "BRANCH_EXISTS"
+    assert repo.updated is None
+
+
+def test_fix_pr_falls_back_from_draft_only_when_drafts_are_unsupported(repo):
+    repo.files["a.py"] = b"x = 1\n"
+    repo.draft_error = "Draft pull requests are not supported in this repository."
+    assert json.loads(main.create_fix_pr("o/r", 1, "a.py", "x = 1", "x = 2", "z"))["success"] is True
+    assert "draft" not in repo.pr
+
+    repo.refs, repo.updated, repo.draft_error = set(), None, "Validation Failed: no commits between main and branch"
+    assert json.loads(main.create_fix_pr("o/r", 2, "a.py", "x = 1", "x = 2", "z"))["code"] == "GITHUB_API_ERROR"
+
+
+def test_mixed_line_endings_are_left_as_they_are(repo):
+    repo.files["a.py"] = b"x = 1\r\ny = 2\nz = 3\n"
+    json.loads(main.create_fix_pr("o/r", 1, "a.py", "z = 3", "z = 4", "why"))
+    assert repo.updated[1] == "x = 1\r\ny = 2\nz = 4\n"
 
 
 def test_contribution_rules_surface_the_ai_policy(repo):

@@ -82,6 +82,8 @@ runs:
         MCP_SERVER_URL: http://127.0.0.1:8081/mcp
         LOCAL_REPO_PATH: ${{ github.workspace }}/.issue-agent-checkout
         LOCAL_REPO_NAME: ${{ github.repository }}
+        # Whatever the issue text talks the model into, the tools only read this repository.
+        ALLOWED_REPOS: ${{ github.repository }}
         # The model only ever gets read tools. Posting is a fixed step below.
         ALLOW_WRITES: "false"
       run: |
@@ -96,8 +98,9 @@ runs:
             ;;
           triage|fix)
             [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "issue-number must be a number"; exit 1; }
-            if [ "$MODE" = "fix" ] && gh issue view "$ISSUE" --repo "$REPO" --json labels --jq '.labels[].name' \
-                | grep -qiE 'good[ -]first[ -]issue'; then
+            # Read the labels first: if this fails the step stops, instead of skipping the check.
+            LABELS=$(gh issue view "$ISSUE" --repo "$REPO" --json labels --jq '.labels[].name')
+            if [ "$MODE" = "fix" ] && grep -qiE 'good[ _-]?first[ _-]?(issue|bug)|first[ _-]?timers?[ _-]?only' <<< "$LABELS"; then
               # Projects keep starter issues for newcomers; do not hand out the answer.
               echo "No fix was proposed: this is a starter issue, kept for new contributors. Use triage mode to check the report instead." > "$OUT"
             else
@@ -106,6 +109,7 @@ runs:
                 curl -fs http://127.0.0.1:8081/health > /dev/null && break
                 sleep 1
               done
+              curl -fs http://127.0.0.1:8081/health > /dev/null || { echo "The MCP server did not start"; exit 1; }
               if [ "$MODE" = "fix" ]; then
                 AGENT=github_bug_fixer
                 PROMPT="Analyze issue #$ISSUE in $REPO and propose a fix."
@@ -116,7 +120,7 @@ runs:
               PROMPT="$PROMPT This runs unattended for the repository's maintainers: do not ask questions and do not offer to post anything."
               cd "$SRC/adk_agent"
               python run_once.py --agent "$AGENT" "$PROMPT" > "$RUNNER_TEMP/issue-agent-answer.md"
-              python postprocess.py "$RUNNER_TEMP/issue-agent-answer.md" "$OUT" "$LOCAL_REPO_PATH"
+              python postprocess.py "$RUNNER_TEMP/issue-agent-answer.md" "$OUT" "$LOCAL_REPO_PATH" "$REPO"
             fi
             ;;
           *)
@@ -143,10 +147,14 @@ runs:
           exit 0
         fi
         # One issue, updated in place, instead of a new notification each week.
-        NUMBER=$(gh issue list --repo "$REPO" --state open --search 'in:title "Maintainer queue"' \
-          --json number,title --jq '[.[] | select(.title == "Maintainer queue")][0].number // empty')
+        # It is found by its label, which only maintainers can apply: anyone
+        # could open an issue with the same title.
+        gh label create maintainer-queue --repo "$REPO" --color ededed --force \
+          --description "The issue the maintainer queue workflow keeps up to date"
+        NUMBER=$(gh issue list --repo "$REPO" --state open --label maintainer-queue \
+          --json number --jq '.[0].number // empty')
         if [ -n "$NUMBER" ]; then
           gh issue edit "$NUMBER" --repo "$REPO" --body-file "$OUT"
         else
-          gh issue create --repo "$REPO" --title "Maintainer queue" --body-file "$OUT"
+          gh issue create --repo "$REPO" --title "Maintainer queue" --label maintainer-queue --body-file "$OUT"
         fi

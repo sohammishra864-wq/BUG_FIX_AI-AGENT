@@ -21,6 +21,8 @@ services:
     environment:
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - ALLOW_WRITES=${ALLOW_WRITES:-false}
+      - ALLOWED_REPOS=${ALLOWED_REPOS:-}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
 
   adk_agent:
     <<: *service
@@ -37,6 +39,7 @@ services:
       - ANTHROPIC_API_KEY
       - SESSION_SERVICE_URI
       - MAX_LLM_CALLS
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
     depends_on:
       mcp_server:
         condition: service_healthy

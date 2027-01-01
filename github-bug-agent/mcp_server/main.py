@@ -6,7 +6,10 @@ import logging
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
+
+import requests
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 from github import Auth, Github, GithubException, GithubRetry, UnknownObjectException, RateLimitExceededException
 
@@ -24,8 +27,11 @@ MAX_FILE_BYTES = 1_000_000 # GitHub's contents API returns no body above 1 MB
 MAX_RULE_FILES = 4         # files returned by get_contribution_rules
 MAX_RULE_CHARS = 6000      # characters per contribution-rules file
 CLAIM_FRESH_DAYS = 21      # a "can I work on this?" comment older than this no longer holds an issue
-QUEUE_TITLE = "Maintainer queue"  # the issue the scheduled Action keeps up to date
-RECENT_DAYS = 30           # only items this new can make the queue's top three
+MAX_BODY_CHARS = 20000     # characters of an issue body returned by get_issue_details
+MAX_COMMENT_CHARS = 4000   # characters of each comment returned by get_issue_details
+MAX_TIMELINE_EVENTS = 300  # timeline events read when checking who is on an issue
+QUEUE_LABEL = "maintainer-queue"  # the label the Action puts on it; only maintainers can add labels
+RECENT_DAYS = 30           # urgent and first-timer items must be this new to lead the queue's top three
 DUPLICATE_WINDOW_DAYS = 180  # find_similar_issues also looks at the issues filed this recently
 
 # When the repository is checked out locally (the GitHub Action does this),
@@ -33,16 +39,36 @@ DUPLICATE_WINDOW_DAYS = 180  # find_similar_issues also looks at the issues file
 LOCAL_REPO_PATH = os.getenv("LOCAL_REPO_PATH", "")
 LOCAL_REPO_NAME = os.getenv("LOCAL_REPO_NAME", "")
 
-_STARTER_LABEL = re.compile(r"good[ -]first[ -]issue", re.I)
+# The repositories the tools may touch, as "owner/repo,owner/other". Empty means
+# any repository the token can see. Set it whenever the token can read private
+# repositories: text in an issue can talk a model into asking for another one.
+ALLOWED_REPOS = frozenset(r.strip().lower() for r in os.getenv("ALLOWED_REPOS", "").split(",") if r.strip())
+
+_REPO_NAME = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
+_REF = re.compile(r"[\w][\w./-]*")
+_SCOPE_QUALIFIER = re.compile(r"^-?(repo|org|user|owner):", re.I)   # would widen a search beyond the repository
+_STARTER_LABEL = re.compile(r"good[ _-]?first[ _-]?(issue|bug)|first[ _-]?timers?[ _-]?only|good[ _-]?for[ _-]?beginners?", re.I)
+# Someone saying they will do the work, in the first person.
 _CLAIM = re.compile(
-    r"work(ing)? on (this|it)|take (this|it)( up)?|assign (this |it )?(to )?me|"
-    r"can i (take|work|pick|try)|i('d| would) like to|pick (this|it) up",
+    r"\b(?:can|could|may|might) i (?:please )?(?:take|work on|pick up|pick|try|have|tackle|do) (?:this|it|that)"
+    r"|\bi(?:'d| would) (?:like|love) to (?:work on|take|fix|tackle|pick up|try|contribute|do|implement) "
+    r"|\bi(?:'ll| will| can|'m going to| am going to) (?:take|work on|fix|pick up|tackle|handle|do) (?:this|it|that)"
+    r"|\bi(?:'m| am) (?:working on|taking) (?:this|it|that|a fix|a pr|a patch)"
+    r"|\bworking on (?:a fix|a pr|a patch)\b"
+    r"|\bassign (?:this |it )?to me\b"
+    r"|^\s*/assign\b",
+    re.I | re.M,
+)
+_UNCLAIM = re.compile(r"no longer|not working on|stopped working|won'?t be able|can'?t work on|unassign me", re.I)
+_RULE_FILES = re.compile(
+    r"(^|/)(?:(?:contributing|ai[_-]?policy|ai[_-]?usage|pull_request_template)[^/]*\.(?:md|rst|txt)|contributing)$"
+    r"|(^|/)pull_request_template/[^/]+\.md$",
     re.I,
 )
-_RULE_FILES = re.compile(
-    r"(^|/)(contributing|ai[_-]?policy|ai[_-]?usage|pull_request_template)[^/]*\.(md|rst|txt)$", re.I
+_AI_WORDS = re.compile(
+    r"\bAI\b|(?i:\b(?:ai[- ](?:generated|assisted|written|tools?)|llms?|copilot|chatgpt|claude|gemini|generative"
+    r"|machine[- ]generated|artificial intelligence|language models?)\b)"
 )
-_AI_WORDS = re.compile(r"\b(AI|LLMs?|Copilot|ChatGPT|Claude|Gemini|generative|machine[- ]generated)\b")
 _SEARCH_QUALIFIER = re.compile(r"^(language|path|extension|filename|repo|org|user|in|size|fork):", re.I)
 _STOPWORDS = frozenset(
     "a an the is are was were be been to of in on at for with and or not no it its this that "
@@ -51,6 +77,58 @@ _STOPWORDS = frozenset(
     "doesnt dont wont work works working should would could have has had".split()
 )
 
+class ConfigError(EnvironmentError):
+    """The server is not set up: no token."""
+
+
+class RefusedInput(ValueError):
+    """An argument the tools will not act on. `code` becomes the error code."""
+    def __init__(self, code: str, message: str, hint: str = ""):
+        super().__init__(message)
+        self.code, self.hint = code, hint
+
+
+def _check_repo(repo_name: str) -> str:
+    if not _REPO_NAME.fullmatch(repo_name or ""):
+        raise RefusedInput("INVALID_INPUT", "repo_name must be exactly 'owner/repo'.")
+    if ALLOWED_REPOS and repo_name.lower() not in ALLOWED_REPOS:
+        raise RefusedInput("REPO_NOT_ALLOWED", f"This server is not allowed to access '{repo_name}'.",
+                           "Allowed repositories: " + ", ".join(sorted(ALLOWED_REPOS)))
+    return repo_name
+
+
+def _check_path(path: str) -> str:
+    """A path inside the repository. '..' would climb out of it: the HTTP
+    client resolves dot segments, so the request would reach another repository."""
+    parts = (path or "").replace("\\", "/").split("/")
+    if ".." in parts or (path or "").startswith("/") or any(ord(c) < 32 for c in path or ""):
+        raise RefusedInput("INVALID_INPUT", "The path must stay inside the repository: no '..' and no leading '/'.")
+    return path
+
+
+def _check_ref(ref: str) -> str:
+    if ref and (not _REF.fullmatch(ref) or ".." in ref):
+        raise RefusedInput("INVALID_INPUT", "ref must be a branch name, tag or commit SHA.")
+    return ref
+
+
+def _scoped(query: str) -> str:
+    """A search query without qualifiers that would reach other repositories."""
+    return " ".join(word for word in (query or "").split() if not _SCOPE_QUALIFIER.match(word))
+
+
+def _in_repo(results, repo_name: str, n: int) -> list:
+    """The first n search results that really belong to the repository."""
+    prefix = f"https://github.com/{repo_name}/".lower()
+    return [hit for hit in _first(results, n) if hit.html_url.lower().startswith(prefix)]
+
+
+def _is_pr(item) -> bool:
+    # Not item.pull_request: for a plain issue that key is absent from the
+    # response, so reading it costs one more API request per issue.
+    return "/pull/" in item.html_url
+
+
 _gh_client: Github | None = None
 
 def _github() -> Github:
@@ -58,7 +136,7 @@ def _github() -> Github:
     if _gh_client is None:
         token = os.getenv("GITHUB_TOKEN")
         if not token:
-            raise EnvironmentError(
+            raise ConfigError(
                 "GITHUB_TOKEN is not set. "
                 "Create one at https://github.com/settings/tokens with 'repo' scope."
             )
@@ -72,7 +150,7 @@ def _github() -> Github:
 def _repo(repo_name: str):
     # Cached so each tool call does not spend a request re-fetching the repo:
     # the shared token's rate limit (5,000 requests/hour) is the scaling ceiling.
-    return _github().get_repo(repo_name)
+    return _github().get_repo(_check_repo(repo_name))
 
 
 def _error(code: str, message: str, hint: str = "") -> str:
@@ -97,11 +175,20 @@ def _handle_github_errors(func):
             msg = e.data.get("message", str(e)) if isinstance(e.data, dict) else str(e)
             if e.status == 401:
                 return _error("CONFIG_ERROR", "GitHub rejected the token.", "Check that GITHUB_TOKEN is valid and not expired.")
+            if e.status == 429:
+                return _error("RATE_LIMITED", "GitHub API rate limit exceeded.", "Wait a minute and retry.")
             if e.status == 403 or "Resource not accessible" in msg:
                 return _error("PERMISSION_DENIED", msg, "The token needs 'repo' scope and write access to this repository.")
             return _error("GITHUB_API_ERROR", msg)
-        except EnvironmentError as e:
+        except RefusedInput as e:
+            return _error(e.code, str(e), e.hint)
+        except ConfigError as e:
             return _error("CONFIG_ERROR", str(e))
+        except requests.exceptions.RetryError:
+            # GitHub kept answering "slow down" (a Retry-After header) until the retries ran out.
+            return _error("RATE_LIMITED", "GitHub asked to slow down and the retries ran out.", "Wait a minute and retry.")
+        except requests.exceptions.RequestException as e:
+            return _error("GITHUB_API_ERROR", f"Could not reach GitHub: {type(e).__name__}.", "Check the network and retry.")
         except Exception as e:
             log.exception("%s failed", func.__name__)
             return _error("UNEXPECTED_ERROR", str(e))
@@ -146,13 +233,13 @@ def _symbols(text: str) -> list[str]:
 
 
 def _similarity(title_a: str, body_a: str, title_b: str, body_b: str) -> float:
-    """How alike two reports are, 0 to about 1. Titles count as much as the
+    """How alike two reports are, 0 to 1. Titles count as much as the
     whole text, and each shared identifier or version number adds a little."""
     shared = ({t.lower() for t in _symbols(f"{title_a}\n{body_a}")}
               & {t.lower() for t in _symbols(f"{title_b}\n{body_b}")})
-    return (0.5 * _overlap(title_a, title_b)
-            + 0.5 * _overlap(f"{title_a}\n{body_a}", f"{title_b}\n{body_b}")
-            + 0.05 * min(len(shared), 6))
+    return min(1.0, 0.5 * _overlap(title_a, title_b)
+               + 0.5 * _overlap(f"{title_a}\n{body_a}", f"{title_b}\n{body_b}")
+               + 0.05 * min(len(shared), 6))
 
 
 def _days_since(when: datetime) -> int:
@@ -163,9 +250,10 @@ def _claim_status(issue) -> dict:
     """Who, if anyone, is already on an issue: assignees, open pull requests
     that reference it, and recent "can I work on this?" comments."""
     claims, open_prs = [], []
-    for event in issue.get_timeline():
+    for event in _first(issue.get_timeline(), MAX_TIMELINE_EVENTS):
         data = event.raw_data
-        if data.get("event") == "commented" and _CLAIM.search(data.get("body") or ""):
+        body = data.get("body") or ""
+        if data.get("event") == "commented" and _CLAIM.search(body) and not _UNCLAIM.search(body):
             when = datetime.fromisoformat(data["created_at"].replace("Z", "+00:00"))
             claims.append({"user": (data.get("user") or {}).get("login", "unknown"), "days_ago": _days_since(when)})
         elif data.get("event") == "cross-referenced":
@@ -184,13 +272,15 @@ def _claim_status(issue) -> dict:
 
 def _git_grep(patterns: list[str]) -> dict[str, list[str]]:
     """Lines of the local checkout that contain every pattern, by file path."""
-    cmd = ["git", "-C", LOCAL_REPO_PATH, "grep", "-n", "-I", "-i", "-F"]
+    # core.quotePath=false: print non-ASCII file names as they are, not escaped.
+    cmd = ["git", "-c", "core.quotePath=false", "-C", LOCAL_REPO_PATH, "grep", "-n", "-I", "-i", "-F"]
     for i, pattern in enumerate(patterns):
         cmd += (["--and"] if i else []) + ["-e", pattern]
-    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", timeout=30).stdout
+    done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    if done.returncode not in (0, 1):   # 1 means no match; anything else means git could not search
+        raise subprocess.CalledProcessError(done.returncode, "git grep", stderr=done.stderr)
     hits: dict[str, list[str]] = {}
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         path, _, rest = line.partition(":")
         hits.setdefault(path, []).append(rest[:200])
     return hits
@@ -261,7 +351,7 @@ def list_repo_issues(repo_name: str, label: str = "bug", max_issues: int = 5) ->
 
     issues = []
     for issue in repo.get_issues(**kwargs):
-        if issue.pull_request is not None:  # the issues API also returns pull requests
+        if _is_pr(issue):  # the issues API also returns pull requests
             continue
         issues.append({
             "number":       issue.number,
@@ -307,7 +397,7 @@ def get_issue_details(repo_name: str, issue_number: int) -> str:
     comments = [{
         "id":         c.id,
         "author":     c.user.login if c.user else "unknown",
-        "body":       c.body or "",
+        "body":       (c.body or "")[:MAX_COMMENT_CHARS],
         "created_at": c.created_at.isoformat(),
         "url":        c.html_url,
     } for c in issue.get_comments()]
@@ -317,7 +407,7 @@ def get_issue_details(repo_name: str, issue_number: int) -> str:
         "number":           issue.number,
         "title":            issue.title,
         "state":            issue.state,
-        "body":             issue.body or "",
+        "body":             (issue.body or "")[:MAX_BODY_CHARS],
         "labels":           [lb.name for lb in issue.labels],
         "assignees":        [a.login for a in issue.assignees],
         "author":           issue.user.login if issue.user else "unknown",
@@ -347,7 +437,7 @@ def list_repo_files(repo_name: str, path: str = "", ref: str = "", recursive: bo
         JSON with repo info and file listing with types and sizes.
     """
     repo = _repo(repo_name)
-    branch = ref or repo.default_branch
+    path, branch = _check_path(path), _check_ref(ref) or repo.default_branch
     truncated = False
 
     if recursive:
@@ -396,8 +486,8 @@ def get_file_content(repo_name: str, file_path: str, ref: str = "", start_line: 
         JSON with file metadata and 'content', each line prefixed 'N: '.
     """
     repo = _repo(repo_name)
-    branch = ref or repo.default_branch
-    file_obj, raw, err = _read_text(repo, file_path, branch)
+    branch = _check_ref(ref) or repo.default_branch
+    file_obj, raw, err = _read_text(repo, _check_path(file_path), branch)
     if err:
         return err
 
@@ -437,22 +527,24 @@ def search_code(repo_name: str, query: str, max_results: int = 10) -> str:
         repo_name:   Full repo, e.g. 'owner/repo'
         query:       Text to search for, e.g. 'def parse_header' or an exact
                      error message. GitHub qualifiers such as 'language:python'
-                     or 'path:src' are allowed.
+                     or 'path:src' are allowed (they are ignored when the
+                     server searches a local checkout).
         max_results: Max matching files to return (default: 10, max: 20)
 
     Returns:
         JSON with matching file paths and the code fragments that matched.
     """
     max_results = max(1, min(max_results, 20))
+    _check_repo(repo_name)
     if LOCAL_REPO_PATH and repo_name.lower() == LOCAL_REPO_NAME.lower():
         try:
             return _local_search(repo_name, query, max_results)
         except (OSError, subprocess.SubprocessError):
             log.warning("local search failed; using GitHub code search", exc_info=True)
-    results = _github().search_code(f"{query} repo:{repo_name}", highlight=True)
+    results = _github().search_code(f"{_scoped(query)} repo:{repo_name}", highlight=True)
 
     matches = []
-    for item in _first(results, max_results):
+    for item in _in_repo(results, repo_name, max_results):
         matches.append({
             "path":      item.path,
             "url":       item.html_url,
@@ -492,13 +584,13 @@ def search_issues(repo_name: str, query: str, max_results: int = 10) -> str:
         JSON with the total number of matches and the first results.
     """
     max_results = max(1, min(max_results, 30))
-    results = _github().search_issues(f"repo:{repo_name} {query}")
+    results = _github().search_issues(f"repo:{_check_repo(repo_name)} {_scoped(query)}")
 
     items = []
-    for i in _first(results, max_results):
+    for i in _in_repo(results, repo_name, max_results):
         items.append({
             "number":     i.number,
-            "type":       "pull_request" if i.pull_request is not None else "issue",
+            "type":       "pull_request" if _is_pr(i) else "issue",
             "title":      i.title,
             "state":      i.state,
             "labels":     [lb.name for lb in i.labels],
@@ -537,7 +629,8 @@ def find_similar_issues(repo_name: str, issue_number: int, max_results: int = 8)
         max_results:  Max candidates to return (default: 8, max: 15)
 
     Returns:
-        JSON with candidates, best first, each with a similarity score (0 to 1).
+        JSON with candidates, best first, each with a similarity score from
+        0 (nothing in common) to 1.
     """
     # ponytail: keyword search plus word overlap finds duplicates that share
     # wording, not ones that describe the same fault differently. Add
@@ -546,7 +639,8 @@ def find_similar_issues(repo_name: str, issue_number: int, max_results: int = 8)
     max_results = max(1, min(max_results, 15))
     issue = _repo(repo_name).get_issue(number=issue_number)
     body = (issue.body or "")[:1500]
-    any_of = lambda terms: " OR ".join(f'"{t}"' for t in terms)
+    # Parentheses keep the repo: and is:issue qualifiers applied to every alternative.
+    any_of = lambda terms: "(" + " OR ".join(f'"{t}"' for t in terms) + ")" if terms else ""
     since = (issue.created_at - timedelta(days=DUPLICATE_WINDOW_DAYS)).strftime("%Y-%m-%d")
     until = issue.created_at.strftime("%Y-%m-%d")
 
@@ -558,7 +652,7 @@ def find_similar_issues(repo_name: str, issue_number: int, max_results: int = 8)
 
     found: dict[int, dict] = {}
     for query in [q for q in queries if q.strip()]:
-        for hit in _first(_github().search_issues(f"repo:{repo_name} is:issue {query}"), 60):
+        for hit in _in_repo(_github().search_issues(f"repo:{repo_name} is:issue {query}"), repo_name, 60):
             if hit.number == issue_number:
                 continue
             entry = found.setdefault(hit.number, {
@@ -624,9 +718,10 @@ def get_contribution_rules(repo_name: str) -> str:
         repo_name: Full repo, e.g. 'owner/repo'
 
     Returns:
-        JSON with each rules file (truncated at 6000 chars) and
-        'ai_policy_lines': every line in them that mentions AI tools. An empty
-        list means the project states no AI policy in these files.
+        JSON with up to 4 rules files (each truncated at 6000 chars) and
+        'ai_policy_lines': up to 25 lines from them that mention AI tools. An
+        empty list means no AI policy was spotted in these files, not that the
+        project has none: read the files before concluding.
     """
     repo = _repo(repo_name)
     tree = repo.get_git_tree(repo.default_branch, recursive=True)
@@ -656,16 +751,17 @@ def _queue(repo_name: str, stale_days: int = 90, per_group: int = 10) -> dict:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=stale_days)).strftime("%Y-%m-%d")
     # Newest first: a fresh report or pull request is where a quick reply pays
     # off. The totals show the size of the backlog behind them.
+    not_queue = f"-label:{QUEUE_LABEL}"   # the queue issue itself is not work
     searches = {
-        "unanswered":    "is:issue is:open no:assignee comments:0 sort:created-desc",
+        "unanswered":    f"is:issue is:open no:assignee comments:0 {not_queue} sort:created-desc",
         "prs_waiting":   "is:pr is:open review:none draft:false sort:created-desc",
         "unlabelled":    "is:issue is:open no:label sort:created-desc",
-        "stale":         f"is:issue is:open updated:<{cutoff} sort:updated-asc",
+        "stale":         f"is:issue is:open updated:<{cutoff} {not_queue} sort:updated-asc",
     }
+    _check_repo(repo_name)
     groups, totals = {}, {}
     for name, query in searches.items():
         results = _github().search_issues(f"repo:{repo_name} {query}")
-        totals[name] = results.totalCount
         groups[name] = [{
             "number":      i.number,
             "title":       i.title,
@@ -674,11 +770,12 @@ def _queue(repo_name: str, stale_days: int = 90, per_group: int = 10) -> dict:
             "first_timer": i.author_association in ("FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "NONE"),
             "age_days":    _days_since(i.created_at),
             "quiet_days":  _days_since(i.updated_at),
-        } for i in _first(results, per_group + 1) if i.title != QUEUE_TITLE][:per_group]
+        } for i in _in_repo(results, repo_name, per_group)]
+        totals[name] = results.totalCount   # read after iterating: asking first costs another request
 
     starters = []
     starter_query = f'repo:{repo_name} is:issue is:open label:"good first issue" sort:updated-desc'
-    for i in _first(_github().search_issues(starter_query), per_group):
+    for i in _in_repo(_github().search_issues(starter_query), repo_name, per_group):
         starters.append({"number": i.number, "title": i.title, "url": i.html_url, **_claim_status(i)})
 
     # ponytail: fixed rules pick the top three. Let a model rank them if
@@ -734,11 +831,14 @@ def maintainer_queue(repo_name: str, stale_days: int = 90) -> str:
 def queue_markdown(repo_name: str, stale_days: int = 90) -> str:
     """The queue as a Markdown report, for the scheduled GitHub Action."""
     q = _queue(repo_name, stale_days)
-    line = lambda i, extra="": f"- #{i['number']} {i['title']}{extra}"
+    # Titles are written by anyone. As code spans they cannot mention people,
+    # link out or load an image from the maintainers' own queue.
+    safe = lambda i: "`" + i["title"].replace("`", "'") + "`"
+    line = lambda i, extra="": f"- #{i['number']} {safe(i)}{extra}"
     out = [f"_Updated {q['generated_at']}. Generated from GitHub search, with no AI involved._", ""]
 
     out.append("## Today: the three that matter most")
-    out += [f"{n}. #{i['number']} {i['title']} — {i['why']}" for n, i in enumerate(q["top_three"], 1)] or ["Nothing is waiting."]
+    out += [f"{n}. #{i['number']} {safe(i)} — {i['why']}" for n, i in enumerate(q["top_three"], 1)] or ["Nothing is waiting."]
 
     sections = [
         ("prs_waiting", "Pull requests waiting for a first review", lambda i: f" — {i['age_days']} days" + (", first-time contributor" if i["first_timer"] else "")),
@@ -818,18 +918,10 @@ def post_fix_comment(repo_name: str, issue_number: int, fix_suggestion: str) -> 
 
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-    comment_body = f"""## AI Bug Fix Suggestion
-
-> **Generated by:** GitHub Bug Fixing Agent (Google ADK + MCP + Gemini)
-> **Analyzed at:** {timestamp}
-
----
+    comment_body = f"""> [!NOTE]
+> AI-generated analysis, posted after a person approved it. It has not been tested and can be wrong: check it against the code before acting on it.
 
 {fix_suggestion.strip()}
-
----
-
-This suggestion was generated automatically from the issue text and the repository's source code. **Please review carefully before applying.**
 """
     comment = issue.create_comment(comment_body)
     log.info("WRITE post_fix_comment repo=%s issue=%s url=%s", repo_name, issue_number, comment.html_url)
@@ -847,8 +939,9 @@ This suggestion was generated automatically from the issue text and the reposito
 def create_fix_pr(repo_name: str, issue_number: int, file_path: str,
                   old_code: str, new_code: str, explanation: str) -> str:
     """
-    Apply a fix to one file and open a DRAFT pull request that closes the issue.
-    Refuses issues labelled 'good first issue'.
+    Apply a fix to one file and open a DRAFT pull request that closes the issue
+    (a normal pull request where the repository's plan has no drafts).
+    Refuses issues labelled 'good first issue' and files under .github/.
     Replaces 'old_code' with 'new_code' on the branch 'bugfix/issue-<number>'.
     For a fix that spans several files, call once per file: later calls add
     commits to the same branch and pull request.
@@ -869,6 +962,13 @@ def create_fix_pr(repo_name: str, issue_number: int, file_path: str,
     # ponytail: commits straight to the target repo, so the token needs push
     # access. Add a fork-and-PR flow if fixes for third-party repos are needed.
     repo = _repo(repo_name)
+    file_path = _check_path(file_path)
+    if file_path.lower().startswith(".github/"):
+        return _error(
+            "POLICY_BLOCKED",
+            "This tool does not change files under .github/: a pushed workflow runs with the repository's secrets.",
+            "Describe the change so a maintainer can make it by hand.",
+        )
     issue = repo.get_issue(number=issue_number)
     if any(_STARTER_LABEL.search(lb.name) for lb in issue.labels):
         return _error(
@@ -881,15 +981,25 @@ def create_fix_pr(repo_name: str, issue_number: int, file_path: str,
 
     try:
         repo.get_git_ref(f"heads/{branch}")
+        branch_exists = True
     except UnknownObjectException:
-        repo.create_git_ref(f"refs/heads/{branch}", repo.get_branch(base).commit.sha)
+        branch_exists = False
+    open_prs = list(repo.get_pulls(state="open", head=f"{repo.owner.login}:{branch}")) if branch_exists else []
+    if branch_exists and not open_prs:
+        return _error(
+            "BRANCH_EXISTS",
+            f"The branch '{branch}' is left over from an earlier attempt and has no open pull request.",
+            "Ask a maintainer to delete that branch on GitHub, then try again.",
+        )
 
-    file_obj, text, err = _read_text(repo, file_path, branch)
+    # Check the change against the code it will land on before creating anything.
+    file_obj, text, err = _read_text(repo, file_path, branch if branch_exists else base)
     if err:
         return err
 
-    crlf = "\r\n" in text
-    norm = lambda s: s.replace("\r\n", "\n")
+    # A file that uses CRLF throughout is matched with LF and written back as CRLF.
+    crlf = "\r\n" in text and "\n" not in text.replace("\r\n", "")
+    norm = (lambda t: t.replace("\r\n", "\n")) if crlf else (lambda t: t)
     text, old_code, new_code = norm(text), norm(old_code), norm(new_code)
     count = text.count(old_code) if old_code else 0
     if count != 1:
@@ -903,11 +1013,12 @@ def create_fix_pr(repo_name: str, issue_number: int, file_path: str,
     if crlf:
         new_text = new_text.replace("\n", "\r\n")
 
+    if not branch_exists:
+        repo.create_git_ref(f"refs/heads/{branch}", repo.get_branch(base).commit.sha)
     commit = repo.update_file(
         file_path, f"Fix #{issue_number}: update {file_path}", new_text, file_obj.sha, branch=branch
     )["commit"]
 
-    open_prs = list(repo.get_pulls(state="open", head=f"{repo.owner.login}:{branch}"))
     if open_prs:
         pr = open_prs[0]
     else:
@@ -924,7 +1035,8 @@ def create_fix_pr(repo_name: str, issue_number: int, file_path: str,
         try:
             pr = repo.create_pull(draft=True, **details)
         except GithubException as e:
-            if e.status != 422:  # draft pull requests are not available on every plan
+            # Some plans have no draft pull requests. Only then, open a normal one.
+            if e.status != 422 or "draft" not in json.dumps(e.data).lower():
                 raise
             pr = repo.create_pull(**details)
 
@@ -956,11 +1068,21 @@ if __name__ == "__main__":
         # Launched as a subprocess by Claude Code, Codex, Antigravity, Cursor, etc.
         mcp.run()
     else:
-        # Stateless JSON responses: any Cloud Run instance can serve any request.
+        # Only answer requests addressed to a name we serve. Otherwise a web page
+        # open in the operator's browser could reach a server on localhost by
+        # DNS rebinding, and this server has no login. Cloud Run (K_SERVICE) is
+        # excluded: it is private, behind Google's front end and IAM.
+        # ALLOWED_HOSTS adds names (for example a Kubernetes service name) to the built-in ones.
+        names = ["localhost", "127.0.0.1", "[::1]", "mcp_server"] + os.getenv("ALLOWED_HOSTS", "").split(",")
+        hosts = [entry for name in names if name.strip() for entry in (name.strip(), name.strip() + ":*")]
+        security = None if os.getenv("K_SERVICE") else TransportSecuritySettings(
+            enable_dns_rebinding_protection=True, allowed_hosts=hosts)
+        # Stateless JSON responses: any instance can serve any request.
         mcp.run(
             transport="streamable-http",
             host="0.0.0.0",
             port=int(os.getenv("PORT", "8080")),
             stateless_http=True,
             json_response=True,
+            transport_security=security,
         )

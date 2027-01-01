@@ -5,6 +5,8 @@ To add an agent, copy one of the agent folders, rename it, and edit the
 instruction and tool lists in its agent.py. ADK serves every folder here that
 contains a root_agent.
 """
+import base64
+import json
 import os
 import time
 import urllib.request
@@ -25,7 +27,7 @@ _token = {"value": "", "expires": 0.0}
 
 def _auth_headers(_ctx=None) -> dict:
     """On Cloud Run, authenticate to the private MCP server with a Google ID token.
-    Tokens last an hour, so one is cached for 45 minutes and then fetched again."""
+    The token is reused until five minutes before the expiry written inside it."""
     if not os.getenv("K_SERVICE"):  # set by Cloud Run; nothing to do locally
         return {}
     if time.time() >= _token["expires"]:
@@ -37,7 +39,10 @@ def _auth_headers(_ctx=None) -> dict:
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             _token["value"] = resp.read().decode("utf-8")
-        _token["expires"] = time.time() + 45 * 60
+        # The metadata server may hand out a token that is already part-way through its hour.
+        claims = _token["value"].split(".")[1]
+        expiry = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["exp"]
+        _token["expires"] = expiry - 5 * 60
     return {"Authorization": f"Bearer {_token['value']}"}
 
 
@@ -74,7 +79,9 @@ If a tool returns JSON with "error": true, handle it:
 - SNIPPET_NOT_FOUND / SNIPPET_NOT_UNIQUE → Re-read the file and copy the exact lines.
 - CONFIG_ERROR → Tell the user to check their GITHUB_TOKEN setup.
 - PERMISSION_DENIED → Tell the user the token lacks access to this repository.
-- POLICY_BLOCKED → The action is refused on purpose. Explain why; do not look for a way around it.
+- POLICY_BLOCKED / REPO_NOT_ALLOWED → Refused on purpose. Explain why; do not look for a way around it.
+- INVALID_INPUT → Fix the argument: `repo_name` is exactly owner/repo, and paths stay inside the repository.
+- BRANCH_EXISTS → Tell the user which branch a maintainer has to delete first.
 Never give up on the first error — adapt and try an alternative path.
 
 If the user asks for something outside your job, say which of the other agents

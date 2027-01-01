@@ -100,6 +100,8 @@ async def eval_model(section: str, agent: str, cases: list[dict], template: str,
         try:
             import run_once  # adk_agent/run_once.py; needs google-adk, which duplicates can do without
             answer = await run_once.run(agent, template.format(**case))
+            if not answer:   # a failed model call, not a wrong answer: keep it out of the means
+                raise RuntimeError("the model returned no answer")
             row.update(score(case, answer), answer=answer)
         except Exception as e:  # one failing case, or a missing API key, must not end the run
             row["error"] = f"{type(e).__name__}: {e}"

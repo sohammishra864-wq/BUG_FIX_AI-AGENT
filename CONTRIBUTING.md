@@ -12,7 +12,7 @@ Thanks for wanting to help. This project is small, so the process is too.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install pytest -r github-bug-agent/mcp_server/requirements.txt -r github-bug-agent/adk_agent/requirements.txt
+pip install pytest markdown-it-py -r github-bug-agent/mcp_server/requirements.txt -r github-bug-agent/adk_agent/requirements.txt
 
 python -m pytest github-bug-agent/mcp_server
 python -m pytest github-bug-agent/adk_agent
@@ -27,6 +27,9 @@ To run the services, see "Standalone agents" in the README.
 ## What a good change looks like here
 
 - It keeps the agents read-only by default and leaves every post to a human's approval.
+- Anything that turns model output into a GitHub post goes through `postprocess.sanitize`. If you
+  find a way to get a live link, image, mention or HTML tag past it, add the input to `ATTACKS` in
+  `adk_agent/test_postprocess.py` and fix it.
 - It does not add a dependency for something a few lines can do.
 - A change to a prompt or a tool says what it is meant to improve, and how you checked. If you
   can run the eval in `github-bug-agent/eval/`, include the before and after numbers.

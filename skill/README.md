@@ -1,7 +1,7 @@
 # Open Source Maintainer Pack
 
 Three skills for people who run or contribute to open source projects. They
-work in any coding agent that reads `SKILL.md` and use only the GitHub CLI.
+work in any coding agent that reads `SKILL.md` and need only the GitHub CLI and git.
 
 | Skill | For | What it does |
 |---|---|---|

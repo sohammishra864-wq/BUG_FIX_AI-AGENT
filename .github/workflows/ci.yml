@@ -19,7 +19,7 @@ jobs:
           cache-dependency-path: github-bug-agent/*/requirements.txt
       - name: Install
         run: >
-          pip install pytest
+          pip install pytest markdown-it-py
           -r github-bug-agent/mcp_server/requirements.txt
           -r github-bug-agent/adk_agent/requirements.txt
       # Separate runs: both services have a module called main.
@@ -65,6 +65,11 @@ jobs:
           curl -fsS -X POST http://localhost:8081/mcp \
             -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | grep -q maintainer_queue
+          # Neither service answers a request addressed to a name it does not serve (DNS rebinding).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://localhost:8080/health)" = 400
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Host: evil.example:8081' \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://localhost:8081/mcp)" = 421
       - name: Container logs
         if: failure()
         working-directory: github-bug-agent

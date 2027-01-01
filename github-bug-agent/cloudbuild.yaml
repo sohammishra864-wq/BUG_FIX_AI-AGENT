@@ -9,7 +9,7 @@ substitutions:
   _GITHUB_SECRET:  "github-token"
   _GEMINI_SECRET:  "gemini-api-key"
   _MODEL:          "gemini-3.5-flash-lite"
-  # "true" enables post_fix_comment and create_fix_pr (they act as the token owner)
+  # "true" enables add_labels, post_fix_comment and create_fix_pr (they act as the token owner)
   _ALLOW_WRITES:   "false"
   # The agent has no login of its own. Keep it private and reach it with
   # `gcloud run services proxy github-bug-agent`, or set --allow-unauthenticated
@@ -33,6 +33,7 @@ steps:
     args:
       - -c
       - |
+        set -eo pipefail   # stop at the first failing command instead of reporting success
         gcloud artifacts repositories describe bug-agent-repo \
           --location=${_REGION} --project=${PROJECT_ID} 2>/dev/null || \
         gcloud artifacts repositories create bug-agent-repo \
@@ -86,6 +87,7 @@ steps:
     args:
       - -c
       - |
+        set -eo pipefail   # stop at the first failing command instead of reporting success
         MCP_URL=$(gcloud run services describe github-mcp-server \
           --region=${_REGION} --format='value(status.url)')
         echo "$$MCP_URL/mcp" > /workspace/mcp_url.txt
@@ -117,6 +119,7 @@ steps:
     args:
       - -c
       - |
+        set -eo pipefail   # stop at the first failing command instead of reporting success
         MCP_URL=$(cat /workspace/mcp_url.txt)
         SECRETS="GOOGLE_API_KEY=${_GEMINI_SECRET}:latest"
         if [ -n "${_SESSION_SECRET}" ]; then
@@ -142,6 +145,7 @@ steps:
     args:
       - -c
       - |
+        set -eo pipefail   # stop at the first failing command instead of reporting success
         AGENT_SA=$(gcloud run services describe github-bug-agent \
           --region=${_REGION} --format='value(spec.template.spec.serviceAccountName)')
         gcloud run services add-iam-policy-binding github-mcp-server \
